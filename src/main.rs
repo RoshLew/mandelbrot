@@ -60,10 +60,7 @@ fn test_parse_pair() {
 /// Parse a pair of floating-point numbers separated by a comma as a complex
 /// number.
 fn parse_complex(s: &str) -> Option<Complex<f64>> {
-    match parse_pair(s, ',') {
-        Some((re, im)) => Some(Complex { re, im }),
-        None => None
-    }
+    parse_pair(s, ',').map(|(re, im)| Complex { re, im })
 }
 
 #[test]
@@ -71,6 +68,30 @@ fn test_parse_complex() {
     assert_eq!(parse_complex("1.25,-0.0625"),
                Some(Complex { re: 1.25, im: -0.0625 }));
     assert_eq!(parse_complex(",-0.0625"), None);
+}
+
+/// The largest image we will render, in pixels (one byte of memory each).
+const MAX_PIXELS: usize = 1 << 28;
+
+/// Parse the image dimensions, like `"1000x750"`. Return `None` if the string
+/// doesn't parse, if either dimension is zero, or if the image would have more
+/// than `MAX_PIXELS` pixels.
+fn parse_bounds(s: &str) -> Option<(usize, usize)> {
+    let (width, height) = parse_pair::<usize>(s, 'x')?;
+    match width.checked_mul(height) {
+        Some(1..=MAX_PIXELS) => Some((width, height)),
+        _ => None
+    }
+}
+
+#[test]
+fn test_parse_bounds() {
+    assert_eq!(parse_bounds("1000x750"), Some((1000, 750)));
+    assert_eq!(parse_bounds("0x10"), None);
+    assert_eq!(parse_bounds("10x0"), None);
+    assert_eq!(parse_bounds("16384x16384"), Some((16384, 16384)));
+    assert_eq!(parse_bounds("16385x16384"), None);
+    assert_eq!(parse_bounds(&format!("{}x2", usize::MAX)), None);
 }
 
 /// Given the row and column of a pixel in the output image, return the
@@ -152,7 +173,13 @@ fn write_image(filename: &str, pixels: &[u8], bounds: (usize, usize))
 use std::env;
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
+    let mut args: Vec<String> = env::args().collect();
+
+    // With no arguments, render the example image.
+    if args.len() == 1 {
+        args.extend(["mandel.png", "1000x750", "-1.20,0.35", "-1,0.20"]
+                    .map(String::from));
+    }
 
     if args.len() != 5 {
         eprintln!("Usage: {} FILE PIXELS UPPERLEFT LOWERRIGHT",
@@ -162,8 +189,12 @@ fn main() {
         std::process::exit(1);
     }
 
-    let bounds = parse_pair(&args[2], 'x')
-        .expect("error parsing image dimensions");
+    let Some(bounds) = parse_bounds(&args[2]) else {
+        eprintln!("Invalid image dimensions {:?}: expected WIDTHxHEIGHT, \
+                   both non-zero, at most {} pixels in total",
+                  args[2], MAX_PIXELS);
+        std::process::exit(1);
+    };
     let upper_left = parse_complex(&args[3])
         .expect("error parsing upper left corner point");
     let lower_right = parse_complex(&args[4])
@@ -171,25 +202,23 @@ fn main() {
 
     let mut pixels = vec![0; bounds.0 * bounds.1];
 
-    // Scope of slicing up `pixels` into horizontal bands.
-    {
-        let bands: Vec<(usize, &mut [u8])> = pixels
-            .chunks_mut(bounds.0)
-            .enumerate()
-            .collect();
-
-        bands.into_par_iter()
-            .for_each(|(i, band)| {
-                let top = i;
-                let band_bounds = (bounds.0, 1);
-                let band_upper_left = pixel_to_point(bounds, (0, top),
-                                                     upper_left, lower_right);
-                let band_lower_right = pixel_to_point(bounds, (bounds.0, top + 1),
-                                                      upper_left, lower_right);
-                render(band, band_bounds, band_upper_left, band_lower_right);
-            });
-    }
+    // Render the image in parallel, one horizontal band per row of pixels.
+    pixels
+        .par_chunks_mut(bounds.0)
+        .enumerate()
+        .for_each(|(top, band)| {
+            let band_bounds = (bounds.0, 1);
+            let band_upper_left = pixel_to_point(bounds, (0, top),
+                                                 upper_left, lower_right);
+            let band_lower_right = pixel_to_point(bounds, (bounds.0, top + 1),
+                                                  upper_left, lower_right);
+            render(band, band_bounds, band_upper_left, band_lower_right);
+        });
 
     write_image(&args[1], &pixels, bounds)
         .expect("error writing PNG file");
+
+    // Report the full path, so the file is easy to find.
+    let path = std::path::absolute(&args[1]).unwrap_or_else(|_| (&args[1]).into());
+    println!("Wrote {}", path.display());
 }
