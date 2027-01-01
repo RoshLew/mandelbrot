@@ -2,9 +2,9 @@
 name = "mandelbrot"
 version = "0.2.0"
 authors = ["Jim Blandy <jimb@red-bean.com>"]
-edition = "2018"
+edition = "2024"
 
 [dependencies]
 num = "0.4"
-image = "0.13.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
 rayon = "1"
